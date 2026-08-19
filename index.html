@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Coolify ASR Live Test</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card-bg: #1e293b;
+      --accent: #38bdf8;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --danger: #ef4444;
+      --success: #22c55e;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 650px;
+      padding: 2rem;
+      background-color: var(--card-bg);
+      border-radius: 1rem;
+      box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
+    }
+
+    h1 {
+      margin-top: 0;
+      font-size: 1.8rem;
+      text-align: center;
+    }
+
+    .status-badge {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      font-size: 0.875rem;
+      color: var(--text-muted);
+      margin-bottom: 2rem;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background-color: #64748b;
+    }
+
+    .dot.connected { background-color: var(--success); }
+    .dot.recording { background-color: var(--danger); animation: pulse 1.5s infinite; }
+
+    @keyframes pulse {
+      0% { opacity: 1; }
+      50% { opacity: 0.4; }
+      100% { opacity: 1; }
+    }
+
+    .controls {
+      display: flex;
+      justify-content: center;
+      gap: 1rem;
+      margin-bottom: 2rem;
+    }
+
+    button {
+      padding: 0.75rem 1.5rem;
+      font-size: 1rem;
+      font-weight: 600;
+      border: none;
+      border-radius: 0.5rem;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    #startBtn {
+      background-color: var(--accent);
+      color: #0f172a;
+    }
+
+    #startBtn:disabled {
+      background-color: #334155;
+      color: #64748b;
+      cursor: not-allowed;
+    }
+
+    #stopBtn {
+      background-color: var(--danger);
+      color: white;
+    }
+
+    #stopBtn:disabled {
+      background-color: #334155;
+      color: #64748b;
+      cursor: not-allowed;
+    }
+
+    .transcript-box {
+      background-color: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 0.5rem;
+      padding: 1.25rem;
+      min-height: 120px;
+      max-height: 250px;
+      overflow-y: auto;
+      font-size: 1.1rem;
+      line-height: 1.6;
+      white-space: pre-wrap;
+    }
+
+    .placeholder {
+      color: var(--text-muted);
+      font-style: italic;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <h1>Coolify ASR Live Test</h1>
+    <div class="status-badge">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">Disconnected</span>
+    </div>
+
+    <div class="controls">
+      <button id="startBtn">Start Recording</button>
+      <button id="stopBtn" disabled>Stop Recording</button>
+    </div>
+
+    <h3>Live Transcript</h3>
+    <div class="transcript-box" id="transcriptBox">
+      <span class="placeholder">Click "Start Recording" and begin speaking...</span>
+    </div>
+  </div>
+
+  <script>
+    const ASR_WS_URL = 'wss://xj4gftwkgars8tm0r3m1hvpz.84.8.98.224.sslip.io';
+
+    let ws;
+    let audioContext;
+    let mediaStream;
+    let processor;
+
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const transcriptBox = document.getElementById('transcriptBox');
+
+    startBtn.onclick = async () => {
+      try {
+        updateStatus('connecting', 'Connecting to ASR Server...');
+
+        // 1. Initialize WebSocket connection
+        ws = new WebSocket(ASR_WS_URL);
+
+        ws.onopen = async () => {
+          updateStatus('recording', 'Listening...');
+          transcriptBox.innerHTML = '';
+          startBtn.disabled = true;
+          stopBtn.disabled = false;
+
+          // 2. Request microphone input @ 16kHz
+          mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+          
+          const source = audioContext.createMediaStreamSource(mediaStream);
+          processor = audioContext.createScriptProcessor(4096, 1, 1);
+
+          source.connect(processor);
+          processor.connect(audioContext.destination);
+
+          // 3. Process PCM audio frames and send to server
+          processor.onaudioprocess = (e) => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+
+            const float32Pcm = e.inputBuffer.getChannelData(0);
+            const int16Pcm = new Int16Array(float32Pcm.length);
+            
+            for (let i = 0; i < float32Pcm.length; i++) {
+              int16Pcm[i] = Math.max(-1, Math.min(1, float32Pcm[i])) * 0x7FFF;
+            }
+
+            ws.send(int16Pcm.buffer);
+          };
+        };
+
+        // 4. Handle incoming transcription messages from ASR server
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.text) {
+              transcriptBox.innerText = data.text;
+            }
+          } catch (e) {
+            // Handle plain-text websocket frame if JSON parsing fails
+            if (event.data) {
+              transcriptBox.innerText = event.data;
+            }
+          }
+        };
+
+        ws.onerror = (err) => {
+          console.error("WebSocket Error:", err);
+          updateStatus('disconnected', 'Connection Error');
+          stopRecording();
+        };
+
+        ws.onclose = () => {
+          updateStatus('disconnected', 'Disconnected');
+          stopRecording();
+        };
+
+      } catch (err) {
+        alert("Microphone permission denied or unsupported browser.");
+        updateStatus('disconnected', 'Microphone Error');
+      }
+    };
+
+    stopBtn.onclick = () => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send("EOS"); // Signal End Of Speech
+        setTimeout(() => ws.close(), 300);
+      }
+      stopRecording();
+    };
+
+    function stopRecording() {
+      if (processor) processor.disconnect();
+      if (mediaStream) mediaStream.getTracks().forEach(track => track.stop());
+      if (audioContext && audioContext.state !== 'closed') audioContext.close();
+
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+    }
+
+    function updateStatus(state, text) {
+      statusText.innerText = text;
+      statusDot.className = 'dot';
+      if (state === 'connecting') statusDot.classList.add('connected');
+      if (state === 'recording') statusDot.classList.add('recording');
+    }
+  </script>
+</body>
+</html>
