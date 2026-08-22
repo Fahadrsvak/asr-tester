@@ -1,99 +1,140 @@
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Faster-Whisper ASR Client</title>
-    <style>
-        body { font-family: sans-serif; display: flex; flex-direction: column; items-center; justify-content: center; height: 100vh; margin: 0; background-color: #f4f4f9; }
-        .card { background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); text-align: center; max-width: 400px; width: 100%; }
-        button { padding: 10px 20px; font-size: 16px; margin: 5px; border: none; border-radius: 4px; cursor: pointer; }
-        #startBtn { background-color: #28a745; color: white; }
-        #stopBtn { background-color: #dc3545; color: white; }
-        button:disabled { background-color: #ccc; cursor: not-allowed; }
-        #output { margin-top: 20px; font-size: 18px; min-height: 50px; border: 1px solid #ddd; padding: 10px; border-radius: 4px; background: #fafafa; }
-        #status { font-size: 12px; color: #666; margin-top: 10px; }
-    </style>
+  <title>Live ASR Mic Test</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: sans-serif; background: #0f172a; color: white; padding: 40px; display: flex; justify-content: center; }
+    .card { background: #1e293b; padding: 30px; border-radius: 12px; width: 100%; max-width: 550px; }
+    h2 { margin-top: 0; }
+    .mic-buttons { display: flex; gap: 10px; }
+    button { flex: 1; margin-top: 15px; padding: 12px; border-radius: 6px; border: none; font-size: 16px; font-weight: bold; cursor: pointer; }
+    #micStartBtn { background: #38bdf8; color: #0f172a; }
+    #micStopBtn { background: #ef4444; color: white; }
+    button:disabled { background: #475569; color: #94a3b8; cursor: not-allowed; }
+    .status { font-weight: bold; margin-top: 15px; color: #38bdf8; }
+    .result { background: #0f172a; padding: 15px; border-radius: 6px; margin-top: 15px; min-height: 80px; white-space: pre-wrap; font-size: 18px; }
+    .result.partial { color: #94a3b8; font-style: italic; }
+    .result.final { color: white; font-style: normal; }
+    .latency { margin-top: 12px; font-size: 14px; color: #64748b; line-height: 1.6; }
+    .latency span { color: #38bdf8; font-weight: bold; }
+    .endpoint { font-size: 12px; color: #475569; margin-top: 20px; word-break: break-all; }
+  </style>
 </head>
 <body>
+  <div class="card">
+    <h2>Microphone Transcription</h2>
+    <div class="mic-buttons">
+      <button id="micStartBtn">Start Speaking</button>
+      <button id="micStopBtn" disabled>Stop</button>
+    </div>
+    <div class="status" id="micStatus">Idle</div>
+    <h3>Transcript:</h3>
+    <div class="result" id="micResult">Click "Start Speaking" and talk...</div>
+    <div class="latency" id="micLatency"></div>
+    <div class="endpoint" id="endpointLabel"></div>
+  </div>
 
-<div class="card">
-    <h2>Speech to Text</h2>
-    <button id="startBtn">Record</button>
-    <button id="stopBtn" disabled>Stop</button>
-    <div id="output">Press Record to speak...</div>
-    <div id="status">Status: Idle</div>
-</div>
+  <script>
+    const ASR_WS_URL = 'wss://6hpkba85pfyfndfxz37yooud.84.8.98.224.sslip.io';
+    document.getElementById('endpointLabel').innerText = 'ASR endpoint: ' + ASR_WS_URL;
 
-<script>
-    const ASR_WS_URL = "ws://localhost:6009"; // Update to your domain / port
-    const startBtn = document.getElementById("startBtn");
-    const stopBtn = document.getElementById("stopBtn");
-    const output = document.getElementById("output");
-    const status = document.getElementById("status");
-
-    let mediaRecorder;
+    let mediaRecorder, micStream, micWs;
     let audioChunks = [];
-    let ws;
+    let micStopTime;
 
-    startBtn.onclick = async () => {
-        try {
-            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            audioChunks = [];
-            
-            mediaRecorder = new MediaRecorder(stream);
-            mediaRecorder.ondataavailable = (e) => {
-                if (e.data.size > 0) audioChunks.push(e.data);
-            };
+    const micStartBtn = document.getElementById('micStartBtn');
+    const micStopBtn = document.getElementById('micStopBtn');
+    const micStatus = document.getElementById('micStatus');
+    const micResult = document.getElementById('micResult');
+    const micLatency = document.getElementById('micLatency');
 
-            mediaRecorder.start();
-            
-            // Connect WebSocket
-            ws = new WebSocket(ASR_WS_URL);
-            
-            ws.onopen = () => {
-                status.innerText = "Status: Recording & Connected";
-                output.innerText = "Listening...";
-            };
+    micStartBtn.onclick = async () => {
+      micResult.innerText = 'Recording...';
+      micResult.className = 'result partial';
+      micLatency.innerHTML = '';
+      audioChunks = [];
+      
+      micStartBtn.disabled = true;
+      micStopBtn.disabled = false;
+      micStatus.innerText = 'Connecting...';
 
-            ws.onmessage = (event) => {
-                const data = JSON.parse(event.data);
-                if (data.type === "final") {
-                    output.innerText = data.text || "[No speech detected]";
-                    status.innerText = "Status: Done";
-                }
-            };
+      try {
+        micWs = new WebSocket(ASR_WS_URL);
 
-            ws.onerror = (err) => {
-                status.innerText = "Status: WebSocket Error";
-            };
+        micWs.onopen = async () => {
+          micStatus.innerText = 'Listening...';
 
-            startBtn.disabled = true;
-            stopBtn.disabled = false;
-        } catch (err) {
-            alert("Microphone access denied or error: " + err.message);
-        }
+          micStream = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+          });
+
+          mediaRecorder = new MediaRecorder(micStream);
+          
+          mediaRecorder.ondataavailable = (e) => {
+            if (e.data.size > 0) {
+              audioChunks.push(e.data);
+            }
+          };
+
+          mediaRecorder.start();
+        };
+
+        micWs.onmessage = (event) => {
+          const data = JSON.parse(event.data);
+
+          if (data.type === 'final') {
+            const stopToFinalMs = micStopTime ? Math.round(performance.now() - micStopTime) : null;
+            micResult.innerText = data.text || '[No speech detected]';
+            micResult.className = 'result final';
+            micStatus.innerText = 'Completed!';
+            if (stopToFinalMs !== null) {
+              micLatency.innerHTML = 'Time from stop → final transcript: <span>' + stopToFinalMs + ' ms</span>';
+            }
+            micWs.close();
+          }
+        };
+
+        micWs.onerror = (err) => {
+          micStatus.innerText = 'Connection Error';
+          console.error(err);
+        };
+
+        micWs.onclose = () => {
+          micStartBtn.disabled = false;
+          micStopBtn.disabled = true;
+        };
+      } catch (err) {
+        micStatus.innerText = 'Mic access denied or connection failed';
+        console.error(err);
+        micStartBtn.disabled = false;
+        micStopBtn.disabled = true;
+      }
     };
 
-    stopBtn.onclick = () => {
-        status.innerText = "Status: Processing Audio...";
-        
+    micStopBtn.onclick = () => {
+      micStopTime = performance.now();
+      micStatus.innerText = 'Processing final transcript...';
+      micStopBtn.disabled = true;
+
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
         mediaRecorder.onstop = () => {
-            const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
-            audioBlob.arrayBuffer().then(buffer => {
-                if (ws && ws.readyState === WebSocket.OPEN) {
-                    ws.send(buffer);
-                }
-            });
-            // Stop media stream tracks
-            mediaRecorder.stream.getTracks().forEach(track => track.stop());
+          const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+          audioBlob.arrayBuffer().then(buffer => {
+            if (micWs && micWs.readyState === WebSocket.OPEN) {
+              micWs.send(buffer);
+            }
+          });
+
+          if (micStream) {
+            micStream.getTracks().forEach(t => t.stop());
+          }
         };
 
         mediaRecorder.stop();
-        startBtn.disabled = false;
-        stopBtn.disabled = true;
+      }
     };
-</script>
-
+  </script>
 </body>
 </html>
